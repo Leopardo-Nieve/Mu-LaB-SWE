@@ -1,21 +1,20 @@
-2026-11-25
+2026-11-30
 
-Passed stages 1 and 2, but none of the rest. 
+Passed stages 1, 2 and 3 but none of the rest. 
+Should probably add a test that isolated the bed slope. 
 
 ---
 
 Modifications since last version:
 
-- added tuning variables as well as tracking for the important variables for stages 1 and 2
-
-- modified NaN check lines to check if a value is finite (NaN is one type, but infinite values also exist)
+- added lines and modified parameters for stage 3 of tests: wave propagation
 
 ---
 
 Potential next step(s):
 
 - test cases 
-    3: gravity wave evolution
+    3.5: bed slope?
     4: Manufactured dynamics
     5: Complete MMS problem
     6: Order of convergence analysis

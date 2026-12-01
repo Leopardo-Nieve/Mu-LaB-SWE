@@ -42,6 +42,16 @@ program main
     character:: fdate*24, td*24 ! get date for output
     logical:: steadyFlow
 
+    ! Stage 3 diagnostics
+    double precision :: wave_speed_theory, wave_speed_meas
+    double precision :: amp_initial, amp_current, amp_ratio
+    double precision :: mean_u_initial, mean_u_current
+    double precision :: h_max_s3, h_min_s3
+    integer          :: i_crest_prev, i_crest_curr
+    double precision :: x_crest_prev, x_crest_curr
+    double precision :: time_prev_s3
+    logical          :: crest_tracked
+
     ! read parameters.cfg file to update values
     call CFG_read_file(my_cfg, "doc/parameters.cfg")
 
@@ -233,6 +243,35 @@ program main
 
     ! ==========================================================
     ! END INITIAL PROFILE SELECTION
+    ! ==========================================================
+
+    ! ==========================================================
+    ! STAGE 3: CAPTURE INITIAL STATE
+    ! ==========================================================
+
+    if (profile_mode == 2) then
+
+        amp_initial    = maxval(h) - h_test          ! should equal wave_amplitude
+        mean_u_initial = sum(u) / DBLE(Lx*Ly)
+        wave_speed_theory = dsqrt(gacl * h_test)
+
+        i_crest_prev  = maxloc(h(:,Ly/2), 1)
+        x_crest_prev  = (DBLE(i_crest_prev) - 0.5d0) * dx
+        time_prev_s3  = 0.0d0
+        crest_tracked = .false.
+
+        print*, " "
+        print*, "===== STAGE 3 INITIAL STATE ====="
+        print*, "wave_amplitude (cfg) =", wave_amplitude
+        print*, "amp_initial (actual) =", amp_initial
+        print*, "mean_u_initial       =", mean_u_initial
+        print*, "theoretical c        =", wave_speed_theory, "m/s"
+        print*, "================================="
+
+    end if
+
+    ! ==========================================================
+    ! END STAGE 3 INITIAL STATE
     ! ==========================================================
 
 
@@ -623,6 +662,81 @@ program main
             end if
 
         end if
+
+        ! ==========================================================
+        ! STAGE 3: GRAVITY-WAVE DIAGNOSTICS
+        ! ==========================================================
+
+        if (profile_mode == 2 .and. .not. stopSim) then
+
+            amp_current = maxval(h(Lx/2:Lx, Ly/2)) - h_test
+
+            ! --- Check 3: amplitude conservation ---
+            amp_ratio = amp_current / max(amp_initial, 1.0d-15)
+            if (amp_ratio < 0.5d0) then
+                print*, "WARNING Stage 3: Wave amplitude has decayed to", &
+                    & amp_ratio*100.0d0, "% of initial — excess dissipation."
+            end if
+            if (amp_ratio > 2.0d0) then
+                print*, "WARNING Stage 3: Wave amplitude has grown to", &
+                    & amp_ratio*100.0d0, "% of initial — possible instability."
+                stopSim = .true.
+            end if
+
+            ! --- Check 1 & 2: wave speed and shape via crest tracking ---
+            i_crest_curr = maxloc(h(:,Ly/2), 1)
+            x_crest_curr = (DBLE(i_crest_curr) - 0.5d0) * dx
+
+            ! Estimate wave speed once the crest has moved at least one cell
+            if (i_crest_curr /= i_crest_prev .and. .not. crest_tracked &
+                & .and. time > 10.0d0*dt) then
+                wave_speed_meas = abs(x_crest_curr - x_crest_prev) &
+                    & / (time - time_prev_s3)
+                print*, " "
+                print*, "--- Stage 3 wave speed check ---"
+                print*, "Theoretical c =", wave_speed_theory, "m/s"
+                print*, "Measured    c =", wave_speed_meas,   "m/s"
+                print*, "Ratio meas/theory =", wave_speed_meas/wave_speed_theory
+                if (abs(wave_speed_meas/wave_speed_theory - 1.0d0) > 0.05d0) then
+                    print*, "WARNING Stage 3: Wave speed differs from theory by >5%."
+                end if
+                crest_tracked = .true.   ! report once per crossing
+            end if
+
+            ! Reset tracker after one full domain crossing so it re-fires
+            if (x_crest_curr < x_crest_prev - 0.5d0*domainX) then
+                i_crest_prev = i_crest_curr
+                x_crest_prev = x_crest_curr
+                time_prev_s3 = time
+                crest_tracked = .false.
+            end if
+
+            ! --- Check 5: mean-flow drift ---
+            mean_u_current = sum(u) / DBLE(Lx*Ly)
+            if (abs(mean_u_current - mean_u_initial) > 1.0d-3 * max(abs(mean_u_initial), 1.0d-10)) then
+                print*, "WARNING Stage 3: Mean u has drifted by", &
+                    & mean_u_current - mean_u_initial, "m/s"
+            end if
+
+            ! --- Periodic summary printout ---
+            if (current_iteration == 1 .or. &
+                & mod(current_iteration, 100) == 0) then
+
+                print*, " "
+                print*, "Stage 3 - Iteration:", current_iteration, &
+                    & "  Time:", time, "s"
+                print*, "  amp_current / amp_initial =", amp_ratio
+                print*, "  h in [", h_min_s3, ",", h_max_s3, "]"
+                print*, "  mean u =", mean_u_current, &
+                    & "  (initial =", mean_u_initial, ")"
+
+            end if
+
+        end if
+
+        ! ==========================================================
+        ! END STAGE 3 DIAGNOSTICS
+        ! ==========================================================
 
         ! Update the feq
         call compute_feq
