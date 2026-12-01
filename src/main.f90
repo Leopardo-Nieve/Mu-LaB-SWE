@@ -165,9 +165,8 @@ program main
     allocate (f(9,Lx,Ly),feq(9,Lx,Ly),ftemp(9,Lx,Ly),h(Lx,Ly),u(Lx,Ly),v(Lx,Ly), &
         & hLast(Lx,Ly),uLast(Lx,Ly),vLast(Lx,Ly), &
         & hLast2(Lx,Ly),uLast2(Lx,Ly),vLast2(Lx,Ly), &
-        & hCentered(2*Lx+1,2*Ly+1),uCentered(2*Lx+1,2*Ly+2),vCentered(2*Lx+1,2*Ly+1),&
-        & force_x(2*Lx+1,2*Ly+1),force_y(2*Lx+1,2*Ly+1),&
-        & H_part(2*Lx+1,2*Ly+1),zb(2*Lx+1,2*Ly+1),dzbdx(2*Lx+1,2*Ly+1), &
+        & force_x(9,Lx,Ly),force_y(9,Lx,Ly),&
+        & H_part(2*Lx+1,2*Ly+1),zb(2*Lx+1,2*Ly+1), &
         & consInLft(1,Ly),consInRgt(1,Ly),consOutLft(1,Ly),consOutRgt(1,Ly),&
         & hAnal(Lx,Ly),uAnal(Lx,Ly),vAnal(Lx,Ly), &
         & force_x_MMS(2*Lx+1,2*Ly+1),force_y_MMS(2*Lx+1,2*Ly+1))
@@ -179,6 +178,16 @@ program main
     call MMS_analytic_solution ! calculate analytical solution
     if (stopSim) STOP
 
+    ! define bathymetry
+    zb = 0.0d0
+
+    ! Define bed geometry on half-node grid
+    ! debug commented to identify source of instability
+    do x = 1, 2*Lx+1
+        position_x = dx*(DBLE(x-1)*0.5d0)
+        zb(x,:)    = 0.3d0*dsin(4.0d0*pi*position_x/domainX)
+    end do
+
 
     ! ==========================================================
     ! SELECT INITIAL MACROSCOPIC PROFILE
@@ -187,8 +196,13 @@ program main
     select case (profile_mode)
 
     case (0)
-        ! Uniform stationary flow
-        h = h_test
+        ! Uniform stationary flow — lake at rest
+        ! h must compensate zb to give a flat free surface
+        do x = 1, Lx
+            do y = 1, Ly
+                h(x,y) = h_test - zb(2*x, 2*y)
+            end do
+        end do
         u = 0.0d0
         v = 0.0d0
 
@@ -227,6 +241,15 @@ program main
         hAnal = h
         uAnal = u
         vAnal = v
+    end if
+
+    if (profile_mode == 0) then
+        print*, " "
+        print*, "=== Lake-at-rest initial check ==="
+        print*, "max |eta - h_test| at t=0:", &
+            & maxval(abs(h + zb(2:2*Lx:2, 2:2*Ly:2) - h_test))
+        print*, "Should be ~0 (machine precision)"
+        print*, "=================================="
     end if
 
     ! Check initial conditions
@@ -275,16 +298,12 @@ program main
     ! ==========================================================
 
 
-
     ! define bathymetry and node state array
     ! C = 0.0d0 ! m^2/s, assume all nodes are fluid nodes
     x_r    = 10.0d0 ! m, position of the bump in x direction
     y_r    = 5.0d0 ! m, position of the bump in y
     radius = 4.0d0 ! m, radius of the bump
 
-    ! define bathymetry
-    zb = 0.0d0
-    dzbdx = 0.0d0
 
 !    do x = 1, 2*Lx+1
 !        position_x = dx*(DBLE(x-1)*0.5d0)
@@ -294,13 +313,7 @@ program main
 !        force_y_MMS(x,:) = 0.0d0
 !    end do
 
-    ! Define bed geometry on half-node grid
-    ! debug commented to identify source of instability
-!    do x = 1, 2*Lx+1
-!        position_x = dx*(DBLE(x-1)*0.5d0)
-!        zb(x,:)    = 0.3d0*dsin(4.0d0*pi*position_x/domainX)
-!        dzbdx(x,:) = 0.3d0*(4.0d0*pi/domainX)*dcos(4.0d0*pi*position_x/domainX)
-!    end do
+
 
     do x = 1, 2*Lx+1
         position_x = dx*(DBLE(x-1)*0.5d0)
@@ -377,10 +390,6 @@ program main
 !            h(x,y) = hAnal(x,y) - zb(2*x, 2*y) ! different array dimension
 !        end do
 !    end do
-
-!    dzbdx(2:2*Lx,:) = (zb(3:2*Lx+1,:) - zb(1:2*Lx-1,:))/(dx)
-!    dzbdx(1,:) = (-zb(3,:) + 4.0d0 * zb(2,:) - 3.0d0 * zb(1,:)) / (dx)
-!    dzbdx(2*Lx+1,:) = (3.0d0 * zb(2*Lx+1,:) - 4.0d0 * zb(2*Lx,:) + zb(2*Lx-1,:)) / (dx)
 
     ! constants for boundary conditions
     ! u_in = 0.3125d0
@@ -548,6 +557,14 @@ program main
     ! prepare the calculations
     call setup
 
+    if (profile_mode == 0) then
+        print*, " "
+        print*, "=== Stage 3b: Initial population check ==="
+        print*, "max |f - feq| at t=0:", maxval(abs(f - feq))
+        print*, "This should be ~0 if initial condition is at LBM equilibrium."
+        print*, "==========================================="
+    end if
+
     ! Save the initial populations as the reference solution.
     allocate(f_initial(9,Lx,Ly))
     f_initial = f
@@ -563,11 +580,44 @@ program main
         ! Update the body force with the current h
         call update_body_force
 
+        ! ==========================================================
+        ! STAGE 3b: FORCE FIELD DIAGNOSTIC (remove after diagnosis)
+        ! ==========================================================
+
+        if (profile_mode == 0 .and. current_iteration == 1) then
+
+            print*, " "
+            print*, "=== Force field at iteration 1 (mid-domain row) ==="
+            print*, "ix,  force_x,  -g*dzbdx*h,  -g*dh2dx/2"
+
+            do ix = 1, 2*Lx+1, 2  ! odd indices = half-node positions
+                ! Reconstruct the two sub-terms separately for diagnosis
+                ixp1 = ix + 1; ixm1 = ix - 1
+                if (ixp1 > 2*Lx+1) ixp1 = ixp1 - 2*Lx
+                if (ixm1 < 1)      ixm1 = ixm1 + 2*Lx
+
+!                print'(I4, 3ES14.5)', ix, &
+!                    force_x(ix, Ly+1), &
+!                    -gacl * hCentered(ix,Ly+1) * dzbdx(ix,Ly+1), &
+!                    -gacl * (hCentered(ixp1,Ly+1)**2 &
+!                    &      - hCentered(ixm1,Ly+1)**2) / (2.0d0*dx)
+            end do
+
+            print*, "==================================================="
+            print*, " "
+
+        end if
+
+        ! ==========================================================
+        ! END FORCE FIELD DIAGNOSTIC
+        ! ==========================================================
+
         ! Streaming and collision steps
         call collide_stream
 
         ! Stage 1: verify that stationary equilibrium is preserved.
-        if (profile_mode == 0) then
+        if (profile_mode == 0 .and. alpha_hydro == 0.0d0 &
+            & .and. alpha_MMS == 0.0d0) then
 
             max_pop_error = maxval(abs(ftemp - f_initial))
 
@@ -736,6 +786,42 @@ program main
 
         ! ==========================================================
         ! END STAGE 3 DIAGNOSTICS
+        ! ==========================================================
+
+        ! ==========================================================
+        ! STAGE 3b: LAKE-AT-REST DIAGNOSTICS
+        ! ==========================================================
+
+        if (profile_mode == 0 .and. alpha_hydro > 0.0d0 &
+            & .and. .not. stopSim) then
+
+            max_eta_error = maxval(abs(h + zb(2*1:2*Lx:2, 2*1:2*Ly:2) - h_test))
+            max_u_error = maxval(abs(u))
+            max_v_error = maxval(abs(v))
+
+            if (current_iteration == 1 .or. &
+                & mod(current_iteration, 100) == 0) then
+                print*, " "
+                print*, "Stage 3b - Iteration:", current_iteration
+                print*, "  max |eta - h_test| =", max_eta_error
+                print*, "  max |u|          =", max_u_error
+                print*, "  max |v|          =", max_v_error
+            end if
+
+            if (max_eta_error > 1.0d-10) then
+                print*, "WARNING Stage 3b: Depth has drifted by", &
+                    & max_eta_error, "m"
+            end if
+
+            if (max_u_error > 1.0d-6) then
+                print*, "WARNING Stage 3b: Spurious velocity u =", &
+                    & max_u_error, "m/s"
+            end if
+
+        end if
+
+        ! ==========================================================
+        ! END STAGE 3b DIAGNOSTICS
         ! ==========================================================
 
         ! Update the feq

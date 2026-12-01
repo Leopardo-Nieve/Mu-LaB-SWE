@@ -56,11 +56,10 @@ module Mu_LaB_SWE
     double precision, dimension(9):: ex,ey, eMax
     ! double precision, allocatable, dimension(:):: hIn,uIn ! not necessary?
     double precision, allocatable, dimension(:,:):: u,v,h,hLast,uLast,vLAst,hLast2,uLast2,vLast2,&
-    & hCentered,uCentered,vCentered,&
-    & force_x,force_y,H_part,zb,dzbdx,consInLft,consInRgt,consOutLft,consOutRgt,hAnal,uAnal,vAnal,&
+    & H_part,zb,consInLft,consInRgt,consOutLft,consOutRgt,hAnal,uAnal,vAnal,&
     & force_x_MMS,force_y_MMS!&
     ! &,C,Cz,Cb,tau_bx,tau_by,& !debug
-    double precision, allocatable, dimension(:,:,:):: f,feq,ftemp
+    double precision, allocatable, dimension(:,:,:):: f,feq,ftemp,force_x,force_y
 
     ! Temporary debugging parameters
     integer :: parameter_mode, profile_mode
@@ -71,7 +70,7 @@ module Mu_LaB_SWE
     double precision :: wave_amplitude
     double precision, allocatable :: f_initial(:,:,:)
     double precision :: max_pop_error, pop_scale, pop_tol
-    double precision :: max_h_error, max_u_error, max_v_error
+    double precision :: max_h_error, max_u_error, max_v_error, max_eta_error
 
 contains
 
@@ -166,48 +165,58 @@ end subroutine setup
 
 subroutine update_body_force
 
-    ! interpolate values of h centred between each nodes to evaluate centred slope body force
-    ! do x = 2, 2*Lx
-    !     if (mod(x,2) == 0) then
-    !         hCentered(x,:) = h(x/2,Ly/2)
-    !     else
-    !         hCentered(x,:) = (-h((x-3)/2,Ly/2)+6.0d0*h((x-1)/2,Ly/2) + 3.0d0*h((x+1)/2,Ly/2))/8.0d0
-    !     end if
+    double precision :: h_bar, eta_a
+    integer          :: dx_a, dy_a, xn, yn
 
-    !     ! if ( x>190 .AND. x<210 ) then !debug
-    !     !     print*,"h_centred(",x,") =",hCentered(x,Ly/2) !debug
-    !     ! end if!debug
-    ! end do
+    do y = 1, Ly
+        yf = y + 1; yb = y - 1
+        if (yf > Ly) yf = yf - Ly
+        if (yb < 1)  yb = Ly + yb
 
-    ! hCentered(1,:)    = (15.0d0*h(1,Ly/2) - 10.0d0*h(2,Ly/2) + 3.0d0*h(3,Ly/2))/8.0d0
-    ! hCentered(2*Lx+1,:) = (15.0d0*h(Lx,Ly/2) - 10.0d0*h(Lx-1,Ly/2) + 3.0d0*h(Lx-2,Ly/2))/8.0d0
+        do x = 1, Lx
+            xf = x + 1; xb = x - 1
+            if (xf > Lx) xf = xf - Lx
+            if (xb < 1)  xb = Lx + xb
 
-    hCentered = centred_interpolation(h,Lx,Ly)
-    uCentered = centred_interpolation(u,Lx,Ly)
-    vCentered = centred_interpolation(v,Lx,Ly)
+            do a = 1, 9
 
-    ! ! bed shear stress
-    ! Cz = hCentered**(1.0d0/6.0d0)/nb ! Chezy coefficient
-    ! Cb = gacl/(Cz*Cz) ! bed friction coefficient
-    ! tau_bx = Cb*uCentered*dsqrt(uCentered*uCentered + vCentered*vCentered) ! x-direction bed shear stress
-    ! tau_by = Cb*vCentered*dsqrt(uCentered*uCentered + vCentered*vCentered) ! y-direction bed shear stress
+                ! Integer direction offsets from lattice velocity
+                dx_a = nint(ex(a)/e)   ! -1, 0 or +1
+                dy_a = nint(ey(a)/e)   ! -1, 0 or +1
 
-    ! In update_body_force, replace the ix==1 and ix==2*Lx+1 branches with:
-    do ix = 1, 2*Lx+1
-        do iy = 1, 2*Ly+1
-            ixp1 = ix + 1; ixm1 = ix - 1
-            if (ixp1 > 2*Lx+1) ixp1 = ixp1 - 2*Lx
-            if (ixm1 < 1)      ixm1 = ixm1 + 2*Lx
-            force_x(ix,iy) = -gacl * ( &
-                & (hCentered(ixp1,iy)**2 - hCentered(ixm1,iy)**2) / (2.0d0*dx) &
-                & + hCentered(ix,iy)*dzbdx(ix,iy) )
-            force_y(ix,iy) = 0.0d0
+                ! Neighbour node with periodic wrapping
+                xn = x + dx_a
+                if (xn > Lx) xn = xn - Lx
+                if (xn < 1)  xn = xn + Lx
+
+                yn = y + dy_a
+                if (yn > Ly) yn = yn - Ly
+                if (yn < 1)  yn = yn + Ly
+
+                if (a == 9) then
+                    ! Rest direction: no streaming, no hydrostatic force
+                    force_x(9,x,y) = alpha_MMS * force_x_MMS(2*x, 2*y)
+                    force_y(9,x,y) = alpha_MMS * force_y_MMS(2*x, 2*y)
+                else
+                    h_bar = 0.5d0*(h(x,y) + h(xn,yn))
+                    eta_a = (h(xn,yn) + zb(2*xn, 2*yn)) &
+                          - (h(x, y) + zb(2*x,  2*y ))
+
+                    ! x-force: non-zero only for directions with x-component
+                    force_x(a,x,y) = alpha_hydro * (-gacl * h_bar * eta_a &
+                                   * DBLE(dx_a) / dx) &
+                                   + alpha_MMS * force_x_MMS(2*x + dx_a, 2*y + dy_a)
+
+                    ! y-force: non-zero only for directions with y-component
+                    force_y(a,x,y) = alpha_hydro * (-gacl * h_bar * eta_a &
+                                   * DBLE(dy_a) / dx) &
+                                   + alpha_MMS * force_y_MMS(2*x + dx_a, 2*y + dy_a)
+                end if
+
+            end do
         end do
     end do
 
-    ! Set body force using independent tuning parameters
-    force_x = alpha_hydro * force_x + alpha_MMS * force_x_MMS
-    force_y = alpha_hydro * force_y + alpha_MMS * force_y_MMS
 end subroutine update_body_force
 
 subroutine collide_stream
@@ -233,71 +242,71 @@ subroutine collide_stream
             if (iy_f > 2*Ly+1) iy_f = iy_f - 2*Ly
             if (iy_b < 1)      iy_b = iy_b + 2*Ly
 
-            ! Direction 1 (E)
+                        ! Direction 1 (E)
             eadotea = ex(1)*ex(1) + ey(1)*ey(1)
             eadotU  = ex(1)*u(x,y) + ey(1)*v(x,y)
             S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(1)-u(x,y))*force_x(ix_f,iy_c) + (ey(1)-v(x,y))*force_y(ix_f,iy_c) &
-                & + 3.0d0*eadotU*(ex(1)*force_x(ix_f,iy_c)+ey(1)*force_y(ix_f,iy_c))/eadotea )
+                & (ex(1)-u(x,y))*force_x(1,x,y) + (ey(1)-v(x,y))*force_y(1,x,y) &
+                & + 3.0d0*eadotU*(ex(1)*force_x(1,x,y)+ey(1)*force_y(1,x,y))/eadotea )
             ftemp(1,xf,y) = f(1,x,y) - (f(1,x,y)-feq(1,x,y))/tau + S_alpha
 
             ! Direction 2 (NE)
             eadotea = ex(2)*ex(2) + ey(2)*ey(2)
             eadotU  = ex(2)*u(x,y) + ey(2)*v(x,y)
             S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(2)-u(x,y))*force_x(ix_f,iy_f) + (ey(2)-v(x,y))*force_y(ix_f,iy_f) &
-                & + 3.0d0*eadotU*(ex(2)*force_x(ix_f,iy_f)+ey(2)*force_y(ix_f,iy_f))/eadotea )
+                & (ex(2)-u(x,y))*force_x(2,x,y) + (ey(2)-v(x,y))*force_y(2,x,y) &
+                & + 3.0d0*eadotU*(ex(2)*force_x(2,x,y)+ey(2)*force_y(2,x,y))/eadotea )
             ftemp(2,xf,yf) = f(2,x,y) - (f(2,x,y)-feq(2,x,y))/tau + S_alpha
 
             ! Direction 3 (N)
             eadotea = ex(3)*ex(3) + ey(3)*ey(3)
             eadotU  = ex(3)*u(x,y) + ey(3)*v(x,y)
             S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(3)-u(x,y))*force_x(ix_c,iy_f) + (ey(3)-v(x,y))*force_y(ix_c,iy_f) &
-                & + 3.0d0*eadotU*(ex(3)*force_x(ix_c,iy_f)+ey(3)*force_y(ix_c,iy_f))/eadotea )
+                & (ex(3)-u(x,y))*force_x(3,x,y) + (ey(3)-v(x,y))*force_y(3,x,y) &
+                & + 3.0d0*eadotU*(ex(3)*force_x(3,x,y)+ey(3)*force_y(3,x,y))/eadotea )
             ftemp(3,x,yf) = f(3,x,y) - (f(3,x,y)-feq(3,x,y))/tau + S_alpha
 
             ! Direction 4 (NW)
             eadotea = ex(4)*ex(4) + ey(4)*ey(4)
             eadotU  = ex(4)*u(x,y) + ey(4)*v(x,y)
             S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(4)-u(x,y))*force_x(ix_b,iy_f) + (ey(4)-v(x,y))*force_y(ix_b,iy_f) &
-                & + 3.0d0*eadotU*(ex(4)*force_x(ix_b,iy_f)+ey(4)*force_y(ix_b,iy_f))/eadotea )
+                & (ex(4)-u(x,y))*force_x(4,x,y) + (ey(4)-v(x,y))*force_y(4,x,y) &
+                & + 3.0d0*eadotU*(ex(4)*force_x(4,x,y)+ey(4)*force_y(4,x,y))/eadotea )
             ftemp(4,xb,yf) = f(4,x,y) - (f(4,x,y)-feq(4,x,y))/tau + S_alpha
 
             ! Direction 5 (W)
             eadotea = ex(5)*ex(5) + ey(5)*ey(5)
             eadotU  = ex(5)*u(x,y) + ey(5)*v(x,y)
             S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(5)-u(x,y))*force_x(ix_b,iy_c) + (ey(5)-v(x,y))*force_y(ix_b,iy_c) &
-                & + 3.0d0*eadotU*(ex(5)*force_x(ix_b,iy_c)+ey(5)*force_y(ix_b,iy_c))/eadotea )
+                & (ex(5)-u(x,y))*force_x(5,x,y) + (ey(5)-v(x,y))*force_y(5,x,y) &
+                & + 3.0d0*eadotU*(ex(5)*force_x(5,x,y)+ey(5)*force_y(5,x,y))/eadotea )
             ftemp(5,xb,y) = f(5,x,y) - (f(5,x,y)-feq(5,x,y))/tau + S_alpha
 
             ! Direction 6 (SW)
             eadotea = ex(6)*ex(6) + ey(6)*ey(6)
             eadotU  = ex(6)*u(x,y) + ey(6)*v(x,y)
             S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(6)-u(x,y))*force_x(ix_b,iy_b) + (ey(6)-v(x,y))*force_y(ix_b,iy_b) &
-                & + 3.0d0*eadotU*(ex(6)*force_x(ix_b,iy_b)+ey(6)*force_y(ix_b,iy_b))/eadotea )
+                & (ex(6)-u(x,y))*force_x(6,x,y) + (ey(6)-v(x,y))*force_y(6,x,y) &
+                & + 3.0d0*eadotU*(ex(6)*force_x(6,x,y)+ey(6)*force_y(6,x,y))/eadotea )
             ftemp(6,xb,yb) = f(6,x,y) - (f(6,x,y)-feq(6,x,y))/tau + S_alpha
 
             ! Direction 7 (S)
             eadotea = ex(7)*ex(7) + ey(7)*ey(7)
             eadotU  = ex(7)*u(x,y) + ey(7)*v(x,y)
             S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(7)-u(x,y))*force_x(ix_c,iy_b) + (ey(7)-v(x,y))*force_y(ix_c,iy_b) &
-                & + 3.0d0*eadotU*(ex(7)*force_x(ix_c,iy_b)+ey(7)*force_y(ix_c,iy_b))/eadotea )
+                & (ex(7)-u(x,y))*force_x(7,x,y) + (ey(7)-v(x,y))*force_y(7,x,y) &
+                & + 3.0d0*eadotU*(ex(7)*force_x(7,x,y)+ey(7)*force_y(7,x,y))/eadotea )
             ftemp(7,x,yb) = f(7,x,y) - (f(7,x,y)-feq(7,x,y))/tau + S_alpha
 
             ! Direction 8 (SE)
             eadotea = ex(8)*ex(8) + ey(8)*ey(8)
             eadotU  = ex(8)*u(x,y) + ey(8)*v(x,y)
             S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(8)-u(x,y))*force_x(ix_f,iy_b) + (ey(8)-v(x,y))*force_y(ix_f,iy_b) &
-                & + 3.0d0*eadotU*(ex(8)*force_x(ix_f,iy_b)+ey(8)*force_y(ix_f,iy_b))/eadotea )
+                & (ex(8)-u(x,y))*force_x(8,x,y) + (ey(8)-v(x,y))*force_y(8,x,y) &
+                & + 3.0d0*eadotU*(ex(8)*force_x(8,x,y)+ey(8)*force_y(8,x,y))/eadotea )
             ftemp(8,xf,yb) = f(8,x,y) - (f(8,x,y)-feq(8,x,y))/tau + S_alpha
 
-            ! Direction 9 (rest)
+            ! Direction 9 (rest): unchanged
             ftemp(9,x,y) = f(9,x,y) - (f(9,x,y)-feq(9,x,y))/tau
 
         end do
@@ -350,8 +359,8 @@ subroutine solution
     ! GZS half-force velocity correction
     do x = 1, Lx
         do y = 1, Ly
-            u(x,y) = u(x,y) + 0.5d0*dt*force_x(2*x,2*y)/h(x,y)
-            v(x,y) = v(x,y) + 0.5d0*dt*force_y(2*x,2*y)/h(x,y)
+            u(x,y) = u(x,y) + 0.5d0*dt*force_x(1,x,y)/h(x,y)
+            v(x,y) = v(x,y) + 0.5d0*dt*force_y(3,x,y)/h(x,y)
         end do
     end do
 
