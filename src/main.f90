@@ -110,6 +110,9 @@ program main
     call CFG_add_get(my_cfg, "simulation_parameters%alpha_MMS", &
         &  alpha_MMS, "MMS force scaling factor: 0.0=off, 1.0=full [-]")
 
+    call CFG_add_get(my_cfg, "simulation_parameters%alpha_bath", &
+        &  alpha_bath, "Bathymetry scaling factor: 0.0=off, 1.0=full [-]")
+
     call CFG_add_get(my_cfg, "simulation_parameters%h_scale", &
         & h_scale, "Fixed reference depth for mode 2 [m]")
 
@@ -185,9 +188,10 @@ program main
     ! debug commented to identify source of instability
     do x = 1, 2*Lx+1
         position_x = dx*(DBLE(x-1)*0.5d0)
-        zb(x,:)    = 0.3d0*dsin(4.0d0*pi*position_x/domainX)
+        zb(x,:)    = alpha_bath*0.3d0*dsin(4.0d0*pi*position_x/domainX)
     end do
 
+    print*, "max bathymetry:", maxval(zb), "m"
 
     ! ==========================================================
     ! SELECT INITIAL MACROSCOPIC PROFILE

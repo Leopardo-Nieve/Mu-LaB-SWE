@@ -52,7 +52,7 @@ module Mu_LaB_SWE
     double precision:: ho,q_in,dx,dy,domainX,domainY,time,dt,eMin,e,tau,nu,hOut,&!,uOut & !necessary?
     & dt_6e2,one_8th_e4,one_3rd_e2,one_6th_e2,one_12th_e2, one_24th_e2,five_6th_g_e2,two_3rd_e2,eadotea,&
     & gacl = 9.81,hMax, uMax2, FrMax, Fr, Ma, consCriter,pi,epsilon,epsilon_base,nb, position_x, position_y, &
-    & h_max, u_max, S, alpha_MMS
+    & h_max, u_max, S, alpha_MMS, alpha_bath
     double precision, dimension(9):: ex,ey, eMax
     ! double precision, allocatable, dimension(:):: hIn,uIn ! not necessary?
     double precision, allocatable, dimension(:,:):: u,v,h,hLast,uLast,vLAst,hLast2,uLast2,vLast2,&
@@ -352,15 +352,11 @@ subroutine solution
         return
     end if
 
-
-    u = u/h
-    v = v/h
-
     ! GZS half-force velocity correction
     do x = 1, Lx
         do y = 1, Ly
-            u(x,y) = u(x,y) + 0.5d0*dt*force_x(1,x,y)/h(x,y)
-            v(x,y) = v(x,y) + 0.5d0*dt*force_y(3,x,y)/h(x,y)
+            u(x,y) = (u(x,y) + 0.5d0*dt*0.5d0*(force_x(1,x,y) + force_x(5,x,y)))/h(x,y)
+            v(x,y) = (v(x,y) + 0.5d0*dt*0.5d0*(force_y(3,x,y) + force_y(7,x,y)))/h(x,y)
         end do
     end do
 

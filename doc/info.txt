@@ -1,16 +1,14 @@
-2026-12-01
+2026-12-02
 
-Passed the fundemental tests, now ready to try MMS case again.  
+After having added MMS, code becomes unstable. Source of instability unclear, so will need to visualise the values and plot populations for first few timesteps and find source of instability.
 
 ---
 
 Modifications since last version:
 
-- changed forcing scheme to use full nodes and omit the centred interpolation entirely
+- corrected incorrect division of momentum in solution subroutine
 
-- added bathymetry back in
-
-- modified initialisation of h for still lake case to deduct the bathymetry (h + zb = constant)
+- added tuning variable to activate and deactivate bathymetry
 
 ---
 

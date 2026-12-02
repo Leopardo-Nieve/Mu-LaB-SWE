@@ -2,15 +2,15 @@
 <BrowseTracker_layout_file>
 	<ActiveTarget name="bin/main" />
 	<File name="doc/parameters.cfg" open="1" top="1" tabpos="3">
-		<Cursor position="1028" topLine="24" />
+		<Cursor position="586" topLine="0" />
 		<BrowseMarks positions="" />
 	</File>
 	<File name="src/Mu_LaB_SWE.f90" open="1" top="0" tabpos="1">
-		<Cursor position="14097" topLine="187" />
+		<Cursor position="2513" topLine="43" />
 		<BrowseMarks positions="" />
 	</File>
 	<File name="src/main.f90" open="1" top="0" tabpos="2">
-		<Cursor position="8804" topLine="190" />
+		<Cursor position="7732" topLine="168" />
 		<BrowseMarks positions="" />
 	</File>
 </BrowseTracker_layout_file>
