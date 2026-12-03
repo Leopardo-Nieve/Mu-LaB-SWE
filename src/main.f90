@@ -41,6 +41,7 @@ program main
     double precision :: h_scale
     character:: fdate*24, td*24 ! get date for output
     logical:: steadyFlow
+    logical:: diagnosticFailure
 
     ! Stage 3 diagnostics
     double precision :: wave_speed_theory, wave_speed_meas
@@ -54,6 +55,7 @@ program main
 
     ! read parameters.cfg file to update values
     call CFG_read_file(my_cfg, "doc/parameters.cfg")
+    call CFG_update_from_arguments(my_cfg)  ! allow -section%key=value overrides
 
     ! define Manning's coefficient
     !nb = 0.012d0
@@ -115,6 +117,9 @@ program main
 
     call CFG_add_get(my_cfg, "simulation_parameters%h_scale", &
         & h_scale, "Fixed reference depth for mode 2 [m]")
+
+    call CFG_add_get(my_cfg, "simulation_parameters%halt_on_violation", &
+        & halt_on_violation, "Stop at first stability-criterion violation")
 
     ! ==========================================================
     ! END TEMPORARY DEBUGGING PARAMETERS
@@ -200,7 +205,7 @@ program main
     select case (profile_mode)
 
     case (0)
-        ! Uniform stationary flow — lake at rest
+        ! Uniform stationary flow â€” lake at rest
         ! h must compensate zb to give a flat free surface
         do x = 1, Lx
             do y = 1, Ly
@@ -575,6 +580,20 @@ program main
 
     print*, "Initial population reference saved."
 
+    ! ----- Stability diagnostics: open logs and audit the initial condition -----
+    call open_stability_logs
+    call audit_fields('INITIAL CONDITION', h, u, v, diagnosticFailure)
+    if (diagnosticFailure) then
+        print*, "WARNING: initial condition violates stability criteria (see stability_log.txt)."
+        if (halt_on_violation) then
+            call close_stability_logs
+            stop
+        end if
+    end if
+    call update_body_force          ! so row 0 of the history has a source measurement
+    call measure_source_imbalance
+    call log_history                ! row for iteration 0
+
     ! main loop for time marching
     timStep: do
 
@@ -583,6 +602,7 @@ program main
 
         ! Update the body force with the current h
         call update_body_force
+        call measure_source_imbalance
 
         ! ==========================================================
         ! STAGE 3b: FORCE FIELD DIAGNOSTIC (remove after diagnosis)
@@ -691,6 +711,16 @@ program main
             end do
         end do check_populations
 
+        ! Validate the candidate state BEFORE accepting it
+        if (.not. stopSim) then
+            call validate_postcollision(diagnosticFailure)
+            if (diagnosticFailure) then
+                print*, "Stability criteria violated at iteration", current_iteration, &
+                    & "- see stability_log.txt"
+                if (halt_on_violation) stopSim = .true.
+            end if
+        end if
+
         ! Calculate h, u & v
         if (.not. stopSim) call solution
 
@@ -729,11 +759,11 @@ program main
             amp_ratio = amp_current / max(amp_initial, 1.0d-15)
             if (amp_ratio < 0.5d0) then
                 print*, "WARNING Stage 3: Wave amplitude has decayed to", &
-                    & amp_ratio*100.0d0, "% of initial — excess dissipation."
+                    & amp_ratio*100.0d0, "% of initial â€” excess dissipation."
             end if
             if (amp_ratio > 2.0d0) then
                 print*, "WARNING Stage 3: Wave amplitude has grown to", &
-                    & amp_ratio*100.0d0, "% of initial — possible instability."
+                    & amp_ratio*100.0d0, "% of initial â€” possible instability."
                 stopSim = .true.
             end if
 
@@ -830,6 +860,8 @@ program main
 
         ! Update the feq
         call compute_feq
+
+        if (.not. stopSim) call log_history
 
         if (mod(current_iteration, per_print) == 0) write(6,'(I0,A2,3(ES26.16,A2))') current_iteration,'   ', h(1,Ly/2)
 
