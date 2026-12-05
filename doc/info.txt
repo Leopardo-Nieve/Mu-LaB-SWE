@@ -1,14 +1,12 @@
-2026-12-02
+2026-12-04
 
-After having added MMS, code becomes unstable. Source of instability unclear, so will need to visualise the values and plot populations for first few timesteps and find source of instability.
+MMS causes instability for unclear reason. 
 
 ---
 
 Modifications since last version:
 
-- corrected incorrect division of momentum in solution subroutine
-
-- added tuning variable to activate and deactivate bathymetry
+- added lines to stop the assigning of unstable population after collision step
 
 ---
 

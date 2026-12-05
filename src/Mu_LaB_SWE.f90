@@ -72,6 +72,17 @@ module Mu_LaB_SWE
     double precision :: max_pop_error, pop_scale, pop_tol
     double precision :: max_h_error, max_u_error, max_v_error, max_eta_error
 
+    ! ----------------------------------------------------------
+    ! Stability diagnostics
+    ! ----------------------------------------------------------
+    integer :: stabilityUnit, historyUnit
+    integer, parameter :: max_cells_reported = 10   ! cells listed per failed check
+    logical :: logs_open = .false.
+    logical :: halt_on_violation = .true.
+    double precision :: mass_initial
+    double precision :: src_mass_max                ! max_node |sum_a S_alpha| [m/step]
+    integer          :: src_loc(2)
+
 contains
 
 function unix() result(is_unix)
@@ -654,6 +665,9 @@ subroutine sleep_seconds(n)
 end subroutine sleep_seconds
 
 subroutine end_simulation
+
+    call close_stability_logs
+
     tauOk = .false.
     velOk = .false.
     celOk = .false.
@@ -894,6 +908,275 @@ subroutine MMS_analytic_solution
         end do
     end do
 end subroutine MMS_analytic_solution
+
+subroutine open_stability_logs
+    ! Call once, after setup (needs project_name with timestamp, ex/ey scaled, h set).
+    character(len=200) :: fdir
+
+    fdir = 'data'//filename_separator//trim(project_name)//filename_separator
+
+    open(newunit=stabilityUnit, file=trim(fdir)//'stability_log.txt', &
+        & status='replace', action='write')
+    open(newunit=historyUnit, file=trim(fdir)//'stability_history.csv', &
+        & status='replace', action='write')
+    logs_open = .true.
+
+    write(stabilityUnit,'(A)') 'LBM STABILITY DIAGNOSTICS'
+    write(stabilityUnit,'(A)') '========================================'
+    write(stabilityUnit,'(A,ES16.8)') 'dx           = ', dx
+    write(stabilityUnit,'(A,ES16.8)') 'dt           = ', dt
+    write(stabilityUnit,'(A,ES16.8)') 'e            = ', e
+    write(stabilityUnit,'(A,ES16.8)') 'tau          = ', tau
+    write(stabilityUnit,'(A,ES16.8)') 'nu           = ', nu
+    write(stabilityUnit,'(A,ES16.8)') 'S            = ', S
+    write(stabilityUnit,'(A,I0)')     'profile_mode = ', profile_mode
+    write(stabilityUnit,'(A,3ES12.4)') 'alpha hydro/MMS/bath = ', &
+        & alpha_hydro, alpha_MMS, alpha_bath
+    write(stabilityUnit,'(A,L1)')     'halt_on_violation = ', halt_on_violation
+    write(stabilityUnit,'(A)') '========================================'
+    flush(stabilityUnit)
+
+    write(historyUnit,'(A)') 'iter,time,mass_drift,h_min,i_hmin,h_max,u_over_e_max,'// &
+        & 'gh_over_e2_max,Fr_max,i_Frmax,f_min,feq_min,max_dh_neighbour,i_dh,'// &
+        & 'src_mass_max,i_src'
+
+    mass_initial = sum(h)
+    src_mass_max = 0.0d0
+    src_loc      = 0
+end subroutine open_stability_logs
+
+
+subroutine close_stability_logs
+    if (.not. logs_open) return
+    write(stabilityUnit,'(/,A)') '=============================================='
+    write(stabilityUnit,'(A,I0)') 'FINAL ITERATION: ', current_iteration
+    write(stabilityUnit,'(A,L1)') 'STOP SIMULATION FLAG: ', stopSim
+    write(stabilityUnit,'(A)')    '=============================================='
+    close(stabilityUnit)
+    close(historyUnit)
+    logs_open = .false.
+end subroutine close_stability_logs
+
+
+subroutine audit_fields(stage, hh, uu, vv, failed)
+    ! Checks h > 0, finiteness, u^2/e^2 < 1, gh/e^2 < 1, Fr < 1 on any (h,u,v) field.
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    character(len=*), intent(in)  :: stage
+    double precision, intent(in)  :: hh(:,:), uu(:,:), vv(:,:)
+    logical,          intent(out) :: failed
+
+    integer          :: ii, jj, n_fail
+    integer          :: locU(2), locC(2), locF(2), locH(2)
+    double precision :: speed2, U2E2, C2E2, Fr2
+    double precision :: U2E2_max, C2E2_max, Fr2_max, h_min
+
+    failed   = .false.
+    n_fail   = 0
+    U2E2_max = 0.0d0; C2E2_max = 0.0d0; Fr2_max = 0.0d0
+    h_min    = huge(1.0d0)
+    locU = 0; locC = 0; locF = 0; locH = 0
+
+    do jj = 1, Ly
+        do ii = 1, Lx
+
+            if (.not. (ieee_is_finite(hh(ii,jj)) .and. ieee_is_finite(uu(ii,jj)) &
+                & .and. ieee_is_finite(vv(ii,jj)))) then
+                call report(ii, jj, 'NON-FINITE h/u/v', 0.0d0)
+                cycle
+            end if
+
+            if (hh(ii,jj) < h_min) then
+                h_min = hh(ii,jj); locH = [ii, jj]
+            end if
+
+            if (hh(ii,jj) <= 0.0d0) then
+                call report(ii, jj, 'NON-POSITIVE DEPTH', hh(ii,jj))
+                cycle
+            end if
+
+            speed2 = uu(ii,jj)**2 + vv(ii,jj)**2
+            U2E2   = speed2/(e*e)
+            C2E2   = gacl*hh(ii,jj)/(e*e)
+            Fr2    = speed2/(gacl*hh(ii,jj))
+
+            if (U2E2 > U2E2_max) then
+                U2E2_max = U2E2; locU = [ii, jj]
+            end if
+            if (C2E2 > C2E2_max) then
+                C2E2_max = C2E2; locC = [ii, jj]
+            end if
+            if (Fr2 > Fr2_max) then
+                Fr2_max = Fr2; locF = [ii, jj]
+            end if
+
+            if (U2E2 >= 1.0d0) call report(ii, jj, 'U^2/E^2 >= 1', U2E2)
+            if (C2E2 >= 1.0d0) call report(ii, jj, 'GH/E^2 >= 1', C2E2)
+            if (Fr2  >= 1.0d0) call report(ii, jj, 'FROUDE >= 1', sqrt(Fr2))
+
+        end do
+    end do
+
+    if (failed) then
+        write(stabilityUnit,'(A,I0,1X,A,A,I0,A)') 'ITER=', current_iteration, &
+            & stage, ': ', n_fail, ' violation(s) in total'
+        write(stabilityUnit,'(A,ES14.6,A,2(I0,1X))') '   h_min     =', h_min,          '  at ', locH
+        write(stabilityUnit,'(A,ES14.6,A,2(I0,1X))') '   max u2/e2 =', U2E2_max,       '  at ', locU
+        write(stabilityUnit,'(A,ES14.6,A,2(I0,1X))') '   max gh/e2 =', C2E2_max,       '  at ', locC
+        write(stabilityUnit,'(A,ES14.6,A,2(I0,1X))') '   max Fr    =', sqrt(Fr2_max),  '  at ', locF
+        flush(stabilityUnit)
+    end if
+
+contains
+
+    subroutine report(ic, jc, what, val)
+        integer,          intent(in) :: ic, jc
+        character(len=*), intent(in) :: what
+        double precision, intent(in) :: val
+        failed = .true.
+        n_fail = n_fail + 1
+        if (n_fail <= max_cells_reported) then
+            write(stabilityUnit,'(A,I0,1X,A,1X,A,I0,A,I0,A,1X,A,1X,ES16.8)') &
+                & 'ITER=', current_iteration, stage, 'CELL=(', ic, ',', jc, ')', what, val
+        end if
+    end subroutine report
+
+end subroutine audit_fields
+
+
+subroutine validate_postcollision(failed)
+    ! Reconstructs the candidate (h,u,v) from ftemp exactly as `solution` would,
+    ! and audits it BEFORE it is accepted. On failure, dumps the mid-row profile.
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+    logical, intent(out) :: failed
+
+    double precision, allocatable :: hC(:,:), uC(:,:), vC(:,:)
+    integer :: ii, jj, ia
+
+    allocate(hC(Lx,Ly), uC(Lx,Ly), vC(Lx,Ly))
+    hC = 0.0d0; uC = 0.0d0; vC = 0.0d0
+
+    do ia = 1, 9
+        hC = hC + ftemp(ia,:,:)
+        uC = uC + ex(ia)*ftemp(ia,:,:)
+        vC = vC + ey(ia)*ftemp(ia,:,:)
+    end do
+
+    ! Same half-force correction as subroutine `solution` (keep these in sync!)
+    do jj = 1, Ly
+        do ii = 1, Lx
+            if (ieee_is_finite(hC(ii,jj)) .and. hC(ii,jj) > 0.0d0) then
+                uC(ii,jj) = (uC(ii,jj) + 0.5d0*dt*0.5d0*(force_x(1,ii,jj) + force_x(5,ii,jj)))/hC(ii,jj)
+                vC(ii,jj) = (vC(ii,jj) + 0.5d0*dt*0.5d0*(force_y(3,ii,jj) + force_y(7,ii,jj)))/hC(ii,jj)
+            end if
+        end do
+    end do
+
+    call audit_fields('POST-COLLISION', hC, uC, vC, failed)
+
+    if (failed) call dump_row_profile(hC, uC)
+
+end subroutine validate_postcollision
+
+
+subroutine dump_row_profile(hC, uC)
+    ! Row Ly/2: last accepted state (h,u,f,feq), forces used this step, and the
+    ! rejected candidate (hC,uC) side by side.
+    double precision, intent(in) :: hC(:,:), uC(:,:)
+    integer :: ii, jm, ia
+    double precision :: s
+
+    jm = max(1, Ly/2)
+    write(stabilityUnit,'(/,A,I0,A)') 'ROW PROFILE (j = ', jm, ')'
+    write(stabilityUnit,'(A4,12A14)') 'i', 'x', 'h_last', 'u_last', 'Fr_last', &
+        & 'h-hAnal', 'Fx(1)', 'Fx(5)', 'sum_a S_a', 'min f', 'min feq', 'h_cand', 'u_cand'
+    do ii = 1, Lx
+        s = 0.0d0
+        do ia = 1, 9
+            s = s + gzs_source(ia, ii, jm)
+        end do
+        write(stabilityUnit,'(I4,12ES14.5)') ii, (DBLE(ii)-0.5d0)*dx, &
+            & h(ii,jm), u(ii,jm), abs(u(ii,jm))/sqrt(gacl*h(ii,jm)), &
+            & h(ii,jm) - hAnal(ii,jm), force_x(1,ii,jm), force_x(5,ii,jm), s, &
+            & minval(f(:,ii,jm)), minval(feq(:,ii,jm)), hC(ii,jm), uC(ii,jm)
+    end do
+    flush(stabilityUnit)
+end subroutine dump_row_profile
+
+
+double precision function gzs_source(ia, ii, jj)
+    ! Replicates S_alpha from collide_stream for direction ia at node (ii,jj).
+    ! Direction 9 receives no source in collide_stream, so it returns 0 here.
+    integer, intent(in) :: ia, ii, jj
+    double precision :: w, ea2, eaU
+
+    if (ia == 9) then
+        gzs_source = 0.0d0
+        return
+    end if
+
+    if (mod(ia,2) /= 0) then
+        w = one_3rd_e2
+    else
+        w = one_12th_e2
+    end if
+
+    ea2 = ex(ia)*ex(ia) + ey(ia)*ey(ia)
+    eaU = ex(ia)*u(ii,jj) + ey(ia)*v(ii,jj)
+
+    gzs_source = (1.0d0 - 1.0d0/(2.0d0*tau)) * w * dt * ( &
+        & (ex(ia)-u(ii,jj))*force_x(ia,ii,jj) + (ey(ia)-v(ii,jj))*force_y(ia,ii,jj) &
+        & + 3.0d0*eaU*(ex(ia)*force_x(ia,ii,jj) + ey(ia)*force_y(ia,ii,jj))/ea2 )
+end function gzs_source
+
+
+subroutine measure_source_imbalance
+    ! Call right after update_body_force (same u, v, force as collide_stream uses).
+    ! A forcing scheme must not create mass: sum_a S_alpha should be ~1e-16.
+    integer :: ii, jj, ia
+    double precision :: s
+
+    src_mass_max = 0.0d0
+    src_loc      = 0
+    do jj = 1, Ly
+        do ii = 1, Lx
+            s = 0.0d0
+            do ia = 1, 9
+                s = s + gzs_source(ia, ii, jj)
+            end do
+            if (abs(s) > src_mass_max) then
+                src_mass_max = abs(s)
+                src_loc      = [ii, jj]
+            end if
+        end do
+    end do
+end subroutine measure_source_imbalance
+
+
+subroutine log_history
+    ! One CSV row per call. Call after compute_feq so f, feq, h, u, v are consistent.
+    integer          :: locH(2), locF(2), locS(2)
+    double precision :: mass_drift, u_e_max, gh_e2_max, Fr_max, steep
+    double precision, allocatable :: FrLoc(:,:), dh(:,:)
+
+    if (.not. logs_open) return
+
+    allocate(FrLoc(Lx,Ly), dh(Lx,Ly))
+    FrLoc = sqrt((u*u + v*v)/(gacl*h))
+    dh    = abs(cshift(h, 1, dim=1) - h)     ! neighbour jump in x (periodic)
+
+    mass_drift = (sum(h) - mass_initial)/mass_initial
+    u_e_max    = sqrt(maxval(u*u + v*v))/e
+    gh_e2_max  = gacl*maxval(h)/(e*e)
+    Fr_max     = maxval(FrLoc)
+    steep      = maxval(dh)
+    locH = minloc(h); locF = maxloc(FrLoc); locS = maxloc(dh)
+
+    write(historyUnit, &
+        & '(I0,3(",",ES16.8),",",I0,4(",",ES16.8),",",I0,3(",",ES16.8),",",I0,",",ES16.8,",",I0)') &
+        & current_iteration, time, mass_drift, minval(h), locH(1), maxval(h), &
+        & u_e_max, gh_e2_max, Fr_max, locF(1), minval(f), minval(feq), &
+        & steep, locS(1), src_mass_max, src_loc(1)
+end subroutine log_history
 
 end module Mu_LaB_SWE
 

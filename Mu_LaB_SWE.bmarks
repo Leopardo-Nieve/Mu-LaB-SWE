@@ -1,16 +1,13 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <BrowseTracker_layout_file>
 	<ActiveTarget name="bin/main" />
-	<File name="doc/parameters.cfg" open="1" top="1" tabpos="3">
-		<Cursor position="586" topLine="0" />
-		<BrowseMarks positions="" />
+	<File name="doc\parameters.cfg" open="1" top="0" tabpos="3">
+		<Cursor position="2228" topLine="51" />
 	</File>
-	<File name="src/Mu_LaB_SWE.f90" open="1" top="0" tabpos="1">
-		<Cursor position="2513" topLine="43" />
-		<BrowseMarks positions="" />
+	<File name="src\main.f90" open="1" top="1" tabpos="2">
+		<Cursor position="23378" topLine="607" />
 	</File>
-	<File name="src/main.f90" open="1" top="0" tabpos="2">
-		<Cursor position="7732" topLine="168" />
-		<BrowseMarks positions="" />
+	<File name="src\Mu_LaB_SWE.f90" open="1" top="0" tabpos="1">
+		<Cursor position="41072" topLine="423" />
 	</File>
 </BrowseTracker_layout_file>

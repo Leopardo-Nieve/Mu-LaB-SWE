@@ -51,6 +51,7 @@ program main
     double precision :: x_crest_prev, x_crest_curr
     double precision :: time_prev_s3
     logical          :: crest_tracked
+    logical:: diagnosticFailure
 
     ! read parameters.cfg file to update values
     call CFG_read_file(my_cfg, "doc/parameters.cfg")
@@ -115,6 +116,9 @@ program main
 
     call CFG_add_get(my_cfg, "simulation_parameters%h_scale", &
         & h_scale, "Fixed reference depth for mode 2 [m]")
+
+    call CFG_add_get(my_cfg, "simulation_parameters%halt_on_violation", &
+        & halt_on_violation, "Stop at first stability-criterion violation")
 
     ! ==========================================================
     ! END TEMPORARY DEBUGGING PARAMETERS
@@ -332,63 +336,6 @@ program main
     end do
 
 
-
-    !do x = 1, 2*Lx+1 ! to allow for body force scheme to have nodes in between each node
-     !   position_x = dx*(DBLE(x-1)*0.5d0)
-        ! commented to debug MMS
-        !zb(x,:) =       0.02d0*dsin(3.1415926535897932d0*position_x/domainX)**2.0d0 ! 2 m wide bump function
-
-        ! force_x_MMS(x,:) = 0.0d0 ! debug
-
-	! with bed
-        ! force_x_MMS(x,:) = (1.0d0/9.0d0)*pi*gacl/domainX*(0.12d0*dsin(2.0d0*pi*position_x/domainX) &
-        ! & + 8.0d0*dcos(2.0d0*pi*position_x/domainX))*&
-        ! & (dsin(2.0d0*pi*position_x/domainX) + 3.0d0)
-
-        ! without bed
-      !  force_x_MMS(x,:) = -(8.0d0/9.0d0)*pi*gacl/domainX*(dsin(2.0d0*pi*position_x/domainX) + 3.0d0) &
-       !     & * dcos(2.0d0*pi*position_x/domainX)
-
-        !force_y_MMS(x,:) = 0.0d0
-
-        ! if ( position_x > 0.8 .and. position_x < 1.2) then
-        !     ! zb(x,:) = 0.2d0 - 0.05d0 * (position_x - 10.0d0)**2.0d0 ! bump function
-        !     zb(x,:) = 0.2d-1 - 0.05d1 * (position_x - 10.0d-1)**2.0d0 ! bump function resized for 2 m x 2 m domain
-        ! end if
-!    end do
-
-    ! determine boundary nodes
-    ! do x = 1, Lx
-    !     xf = x + 1
-    !     xb = x - 1
-    !     do y = 1, Ly
-    !         if ( C(x,y) == 1 .OR. C(x,y) == 0.5) then
-    !             cycle ! skip solid and boundary nodes
-    !         end if
-
-    !         yf = y + 1
-    !         yb = y - 1
-
-    !         if (C(xf,y) == 1 .OR. &
-    !          & C(xf,yf) == 1 .OR. &
-    !          & C(x,yf)  == 1 .OR. &
-    !          & C(xb,yf) == 1 .OR. &
-    !          & C(xb,y)  == 1 .OR. &
-    !          & C(xb,yb) == 1 .OR. &
-    !          & C(x,yb)  == 1 .OR. &
-    !          & C(xf,yb) == 1) then
-    !             C(x,y) = 0.5 ! m^2/s, boundary node
-    !         end if
-    !     end do
-    ! end do
-
-
-    ! constants for initializing flow field.
-
-    ! assign a value for the inlet discharge
-    q_in = 4.42d0 ! m^2/s
-
-
 !    do x = 1, Lx
 !        do y = 1, Ly
 !            h(x,y) = hAnal(x,y) - zb(2*x, 2*y) ! different array dimension
@@ -575,6 +522,20 @@ program main
 
     print*, "Initial population reference saved."
 
+    ! ----- Stability diagnostics: open logs and audit the initial condition -----
+    call open_stability_logs
+    call audit_fields('INITIAL CONDITION', h, u, v, diagnosticFailure)
+    if (diagnosticFailure) then
+        print*, "WARNING: initial condition violates stability criteria (see stability_log.txt)."
+        if (halt_on_violation) then
+            call close_stability_logs
+            stop
+        end if
+    end if
+    call update_body_force          ! so row 0 of the history has a source measurement
+    call measure_source_imbalance
+    call log_history                ! row for iteration 0
+
     ! main loop for time marching
     timStep: do
 
@@ -583,6 +544,8 @@ program main
 
         ! Update the body force with the current h
         call update_body_force
+
+        call measure_source_imbalance
 
         ! ==========================================================
         ! STAGE 3b: FORCE FIELD DIAGNOSTIC (remove after diagnosis)
@@ -691,9 +654,18 @@ program main
             end do
         end do check_populations
 
+        ! Validate the candidate state BEFORE accepting it
+        if (.not. stopSim) then
+            call validate_postcollision(diagnosticFailure)
+            if (diagnosticFailure) then
+                print*, "Stability criteria violated at iteration", current_iteration, &
+                    & "- see stability_log.txt"
+                if (halt_on_violation) stopSim = .true.
+            end if
+        end if
+
         ! Calculate h, u & v
         if (.not. stopSim) call solution
-
         ! ==========================================================
         ! STAGE 2: UNIFORM MOVING FLOW DIAGNOSTICS
         ! ==========================================================
@@ -830,6 +802,8 @@ program main
 
         ! Update the feq
         call compute_feq
+
+        if (.not. stopSim) call log_history
 
         if (mod(current_iteration, per_print) == 0) write(6,'(I0,A2,3(ES26.16,A2))') current_iteration,'   ', h(1,Ly/2)
 
