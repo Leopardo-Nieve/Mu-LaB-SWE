@@ -9,9 +9,27 @@ DATA_DIR="./data"
 RESULTS_DIR="./results"
 CONV_RESULTS_DIR="${RESULTS_DIR}/convergence"
 REFINEMENTS=("$@")
-DX_REF=0.1
-DT_REF="0.0016666667"       # 1/600
+
+if [ $# -eq 0 ]; then
+    echo "Usage: $0 r1 [r2 ...]"
+    exit 1
+fi
+
 EPSILON_REF="0.000001"      # 1e-6
+
+# read a "key = value" entry from the parameter file, converting Fortran d-exponents to e
+get_cfg() {
+    sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p" "${PARAM_FILE}" \
+        | head -n 1 | tr 'dD' 'eE'
+}
+
+DX_REF=$(get_cfg dx)
+DT_REF=$(get_cfg dt)    # empty if dt is not in the cfg (see note below)
+
+if [ -z "${DX_REF}" ]; then
+    echo "ERROR: dx not found in ${PARAM_FILE}"
+    exit 1
+fi
 
 
 # create directory for convergence data
@@ -28,49 +46,49 @@ echo "Executable compiled."
 # replace project name
 	sed -i "s/project_name = [a-zA-Z0-9]*/project_name = ${PROJECT_NAME}/g" "${PARAM_FILE}"
 
+cp "${PARAM_FILE}" "${PARAM_FILE}.bak"
 
 for r in "${REFINEMENTS[@]}"; do
-	# update values of dx and dt for current refinement
-	DX=$(python -c "print(f'{${DX_REF} / ${r}:.8f}')")
-	DT=$(python -c "print(f'{${DT_REF} / (${r}**2):.10e}'.replace('e','d'))")
-    	EPSILON=$(python -c "print(f'{${EPSILON_REF} / (${r}**6):.6e}'.replace('e','d'))")
+    # dx for this refinement, used only for the output filename (same formatting as before)
+    DX=$(python -c "print(f'{${DX_REF} / ${r}:.8f}')")
 
-	sed -i "s/dx = [0-9]*\.[0-9]*/dx = ${DX}/g" "${PARAM_FILE}"
-	sed -i "s/dt = [0-9]*\.[0-9]*[eEdD][+-]*[0-9]*/dt = ${DT}/g" "${PARAM_FILE}"
-	sed -i "s/epsilon = [0-9]*\.[0-9]*[eEdD][+-]*[0-9]*/epsilon = ${EPSILON}/g" "${PARAM_FILE}"
+    # set refinement_ratio for the current run (the solver applies it internally)
+    sed -i -E "s/^([[:space:]]*refinement_ratio[[:space:]]*=[[:space:]]*).*/\1${r}d0/" "${PARAM_FILE}"
 
-	# execute program
-	echo "Executing program for refinement r=${r} (dx = ${DX})."
-	./bin/main
-	echo "Execution complete."
+    # execute program
+    echo "Executing program for refinement r=${r} (dx = ${DX})."
+    ./bin/main
+    echo "Execution complete."
 
-	# locate latest results
-	LATEST_DIR=$(ls -t "${DATA_DIR}" 2>/dev/null | head -1)
-	if [ -z "${LATEST_DIR}" ]; then
-		echo "  ERROR: no directory found in ${DATA_DIR}/"
-		exit 1
-	fi
-	LATEST_DIR=${DATA_DIR}/${LATEST_DIR}
+    # locate latest results
+    LATEST_DIR=$(ls -t "${DATA_DIR}" 2>/dev/null | head -1)
+    if [ -z "${LATEST_DIR}" ]; then
+        echo "  ERROR: no directory found in ${DATA_DIR}/"
+        exit 1
+    fi
+    LATEST_DIR=${DATA_DIR}/${LATEST_DIR}
 
-	LATEST_CSV=$(ls -t "${LATEST_DIR}"/* 2>/dev/null | head -1)
-	if [ -z "${LATEST_CSV}" ]; then
-		echo "  ERROR: no CSV found in ${LATEST_DIR}/"
-		exit 1
-	fi
-	
-	# descriptive name to work with python plotting code
-	DEST_CSV="${CONV_RESULTS_DIR}/r${r}_dx${DX}.csv"
-	
-	# move results to convergence analysis
-	mv "${LATEST_CSV}" "${DEST_CSV}"
+    LATEST_CSV=$(ls -t "${LATEST_DIR}"/* 2>/dev/null | head -1)
+    if [ -z "${LATEST_CSV}" ]; then
+        echo "  ERROR: no CSV found in ${LATEST_DIR}/"
+        exit 1
+    fi
 
-	#debug
-	echo ls ./results/convergence:
-	ls ./results/convergence
+    # descriptive name to work with python plotting code (unchanged nomenclature)
+    DEST_CSV="${CONV_RESULTS_DIR}/r${r}_dx${DX}.csv"
 
-	sleep 1 # ensures new directory name for quick simulations
+    # move results to convergence analysis
+    mv "${LATEST_CSV}" "${DEST_CSV}"
 
+    #debug
+    echo ls ./results/convergence:
+    ls ./results/convergence
+
+    sleep 1 # ensures new directory name for quick simulations
 done
+
+mv "${PARAM_FILE}.bak" "${PARAM_FILE}"
+
 # delete unnecessary files
 echo "Cleaning repository..."
 make clean

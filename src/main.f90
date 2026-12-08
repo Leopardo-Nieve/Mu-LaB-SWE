@@ -176,8 +176,10 @@ program main
         & H_part(2*Lx+1,2*Ly+1),zb(2*Lx+1,2*Ly+1), &
         & consInLft(1,Ly),consInRgt(1,Ly),consOutLft(1,Ly),consOutRgt(1,Ly),&
         & hAnal(Lx,Ly),uAnal(Lx,Ly),vAnal(Lx,Ly), &
-        & force_x_MMS(2*Lx+1,2*Ly+1),force_y_MMS(2*Lx+1,2*Ly+1))
+        & force_x_MMS(2*Lx+1,2*Ly+1),force_y_MMS(2*Lx+1,2*Ly+1), &
+        &force_proj(9,Lx,Ly), Fx_node(Lx,Ly), Fy_node(Lx,Ly))
 
+    force_proj = 0.0d0;  Fx_node = 0.0d0;  Fy_node = 0.0d0
 
     ! define pi
     pi = dacos(-1.0d0)
@@ -542,9 +544,6 @@ program main
         time = time+dt
         current_iteration = current_iteration + 1
 
-        ! Update the body force with the current h
-        call update_body_force
-
         call measure_source_imbalance
 
         ! ==========================================================
@@ -843,6 +842,7 @@ program main
             & check_convergence(u,uLast,uLast2,epsilon) .and. &
             & check_convergence(v,vLast,vLast2,epsilon))) then
 
+            print*, "Solution converges."
             call end_simulation
             exit
 

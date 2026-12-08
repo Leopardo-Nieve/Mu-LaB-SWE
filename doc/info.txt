@@ -1,27 +1,34 @@
-2026-12-04
+2026-12-08
 
-MMS causes instability for unclear reason. 
+found the causes of the instability and now have a 2nd order code again:
+- double correction of the continuity equation: solved by subtracting sum(S_alpha) from S_0
+- incorrect use of body force vector in GZS scheme: used BG scheme instead (no need for body force vector)
 
 ---
 
 Modifications since last version:
 
-- added lines to stop the assigning of unstable population after collision step
+- changed body force to use BG instead of GZS
+
+- added checks to stop code whenever instability encoutered (4 stability criteria or h <= 0)
+
+- distinguished between nodal and projected force (nodal is used for half step correction)
+
+- update body force immediately after new solution computed
+
+- updated order of convergence analysis script to read values from parameters.cfg and not need them hardcoded
 
 ---
 
 Potential next step(s):
 
-- test cases 
-    4: Manufactured dynamics
-    5: Complete MMS problem
-    6: Order of convergence analysis
+- remove most of debugging lines of code and clean up excess variables
 
 - make code 2D
 
-- make modified fullway bounceback
+- use index notation for neighbours
 
-- use index notation for neighbours (maybe do before generalise boundary conditions?)
+- make modified fullway bounceback
 
 - generalise boundary conditions (not only periodic)
 

@@ -60,6 +60,13 @@ module Mu_LaB_SWE
     & force_x_MMS,force_y_MMS!&
     ! &,C,Cz,Cb,tau_bx,tau_by,& !debug
     double precision, allocatable, dimension(:,:,:):: f,feq,ftemp,force_x,force_y
+        ! e_a . F_a evaluated at the link midpoint x + e_a dt/2 (Zhou centred scheme)
+    double precision, allocatable, dimension(:,:,:) :: force_proj
+    ! nodal force actually delivered by the link source: F = sum_a 3 w_a e_a P_a / e^2
+    double precision, allocatable, dimension(:,:)   :: Fx_node, Fy_node
+    ! remove sum_a S_a through the rest population (BG already applies the
+    ! dt/2 correction through its velocity; see notes)
+    logical :: zero_mass_source = .true.
 
     ! Temporary debugging parameters
     integer :: parameter_mode, profile_mode
@@ -175,186 +182,93 @@ subroutine setup
 end subroutine setup
 
 subroutine update_body_force
-
-    double precision :: h_bar, eta_a
+    ! Link (centred) force, Zhou (2004):
+    !   P_a = e_a . F_a = -g hbar_a [eta(x+e_a dt) - eta(x)]/dt + e_a . M(x + e_a dt/2)
+    ! P_a is the projection on the link.  It is NOT split into per-link
+    ! (F_x, F_y) components: on a diagonal, -g hbar d_eta/dx is the directional
+    ! difference along the link, and giving it to both components doubles the
+    ! diagonal force (old code: 4/3 F in x for a 1D case).
+    double precision :: h_bar, d_eta, wfac
     integer          :: dx_a, dy_a, xn, yn
 
     do y = 1, Ly
-        yf = y + 1; yb = y - 1
-        if (yf > Ly) yf = yf - Ly
-        if (yb < 1)  yb = Ly + yb
-
         do x = 1, Lx
-            xf = x + 1; xb = x - 1
-            if (xf > Lx) xf = xf - Lx
-            if (xb < 1)  xb = Lx + xb
+            Fx_node(x,y) = 0.0d0
+            Fy_node(x,y) = 0.0d0
+            force_proj(9,x,y) = 0.0d0
 
-            do a = 1, 9
+            do a = 1, 8
+                dx_a = nint(ex(a)/e)
+                dy_a = nint(ey(a)/e)
+                xn = x + dx_a; if (xn > Lx) xn = xn - Lx; if (xn < 1) xn = xn + Lx
+                yn = y + dy_a; if (yn > Ly) yn = yn - Ly; if (yn < 1) yn = yn + Ly
 
-                ! Integer direction offsets from lattice velocity
-                dx_a = nint(ex(a)/e)   ! -1, 0 or +1
-                dy_a = nint(ey(a)/e)   ! -1, 0 or +1
+                h_bar = 0.5d0*(h(x,y) + h(xn,yn))
+                d_eta = (h(xn,yn) + zb(2*xn,2*yn)) - (h(x,y) + zb(2*x,2*y))
 
-                ! Neighbour node with periodic wrapping
-                xn = x + dx_a
-                if (xn > Lx) xn = xn - Lx
-                if (xn < 1)  xn = xn + Lx
+                force_proj(a,x,y) = alpha_hydro*(-gacl*h_bar*d_eta/dt)              &
+                    & + alpha_MMS*( ex(a)*force_x_MMS(2*x+dx_a, 2*y+dy_a)           &
+                    &             + ey(a)*force_y_MMS(2*x+dx_a, 2*y+dy_a) )
 
-                yn = y + dy_a
-                if (yn > Ly) yn = yn - Ly
-                if (yn < 1)  yn = yn + Ly
-
-                if (a == 9) then
-                    ! Rest direction: no streaming, no hydrostatic force
-                    force_x(9,x,y) = alpha_MMS * force_x_MMS(2*x, 2*y)
-                    force_y(9,x,y) = alpha_MMS * force_y_MMS(2*x, 2*y)
+                if (mod(a,2) /= 0) then
+                    wfac = one_3rd_e2       ! 3*(1/9)/e^2   axis links
                 else
-                    h_bar = 0.5d0*(h(x,y) + h(xn,yn))
-                    eta_a = (h(xn,yn) + zb(2*xn, 2*yn)) &
-                          - (h(x, y) + zb(2*x,  2*y ))
-
-                    ! x-force: non-zero only for directions with x-component
-                    force_x(a,x,y) = alpha_hydro * (-gacl * h_bar * eta_a &
-                                   * DBLE(dx_a) / dx) &
-                                   + alpha_MMS * force_x_MMS(2*x + dx_a, 2*y + dy_a)
-
-                    ! y-force: non-zero only for directions with y-component
-                    force_y(a,x,y) = alpha_hydro * (-gacl * h_bar * eta_a &
-                                   * DBLE(dy_a) / dx) &
-                                   + alpha_MMS * force_y_MMS(2*x + dx_a, 2*y + dy_a)
+                    wfac = one_12th_e2      ! 3*(1/36)/e^2  diagonal links
                 end if
-
+                Fx_node(x,y) = Fx_node(x,y) + wfac*ex(a)*force_proj(a,x,y)
+                Fy_node(x,y) = Fy_node(x,y) + wfac*ey(a)*force_proj(a,x,y)
             end do
         end do
     end do
-
 end subroutine update_body_force
 
 subroutine collide_stream
-    double precision :: gzs_pre, eadotU, S_alpha
-    integer          :: ix_c, ix_f, ix_b, iy_c, iy_f, iy_b
-
-    gzs_pre = 1.0d0 - 1.0d0/(2.0d0*tau)
+    ! BG (Li et al. 2019 eq. 15) with standard e^2 denominators:
+    !   S_a = (1 - 1/2tau) * 3 w_a / e^2 * P_a          a = 1..8
+    !   S_9 = -sum_a S_a   (zero_mass_source)
+    double precision :: S(9)
+    integer          :: dx_a, dy_a, xn, yn
 
     do y = 1, Ly
-        yf = y + 1; yb = y - 1
-        if (yf > Ly) yf = yf - Ly
-        if (yb < 1)  yb = Ly + yb
-
         do x = 1, Lx
-            xf = x + 1; xb = x - 1
-            if (xf > Lx) xf = xf - Lx
-            if (xb < 1)  xb = Lx + xb
+            do a = 1, 8
+                S(a) = bg_source(a, x, y)
+            end do
+            S(9) = 0.0d0
+            if (zero_mass_source) S(9) = -sum(S(1:8))
 
-            ix_c = 2*x;   ix_f = 2*x + 1; ix_b = 2*x - 1
-            iy_c = 2*y;   iy_f = 2*y + 1; iy_b = 2*y - 1
-            if (ix_f > 2*Lx+1) ix_f = ix_f - 2*Lx
-            if (ix_b < 1)      ix_b = ix_b + 2*Lx
-            if (iy_f > 2*Ly+1) iy_f = iy_f - 2*Ly
-            if (iy_b < 1)      iy_b = iy_b + 2*Ly
-
-                        ! Direction 1 (E)
-            eadotea = ex(1)*ex(1) + ey(1)*ey(1)
-            eadotU  = ex(1)*u(x,y) + ey(1)*v(x,y)
-            S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(1)-u(x,y))*force_x(1,x,y) + (ey(1)-v(x,y))*force_y(1,x,y) &
-                & + 3.0d0*eadotU*(ex(1)*force_x(1,x,y)+ey(1)*force_y(1,x,y))/eadotea )
-            ftemp(1,xf,y) = f(1,x,y) - (f(1,x,y)-feq(1,x,y))/tau + S_alpha
-
-            ! Direction 2 (NE)
-            eadotea = ex(2)*ex(2) + ey(2)*ey(2)
-            eadotU  = ex(2)*u(x,y) + ey(2)*v(x,y)
-            S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(2)-u(x,y))*force_x(2,x,y) + (ey(2)-v(x,y))*force_y(2,x,y) &
-                & + 3.0d0*eadotU*(ex(2)*force_x(2,x,y)+ey(2)*force_y(2,x,y))/eadotea )
-            ftemp(2,xf,yf) = f(2,x,y) - (f(2,x,y)-feq(2,x,y))/tau + S_alpha
-
-            ! Direction 3 (N)
-            eadotea = ex(3)*ex(3) + ey(3)*ey(3)
-            eadotU  = ex(3)*u(x,y) + ey(3)*v(x,y)
-            S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(3)-u(x,y))*force_x(3,x,y) + (ey(3)-v(x,y))*force_y(3,x,y) &
-                & + 3.0d0*eadotU*(ex(3)*force_x(3,x,y)+ey(3)*force_y(3,x,y))/eadotea )
-            ftemp(3,x,yf) = f(3,x,y) - (f(3,x,y)-feq(3,x,y))/tau + S_alpha
-
-            ! Direction 4 (NW)
-            eadotea = ex(4)*ex(4) + ey(4)*ey(4)
-            eadotU  = ex(4)*u(x,y) + ey(4)*v(x,y)
-            S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(4)-u(x,y))*force_x(4,x,y) + (ey(4)-v(x,y))*force_y(4,x,y) &
-                & + 3.0d0*eadotU*(ex(4)*force_x(4,x,y)+ey(4)*force_y(4,x,y))/eadotea )
-            ftemp(4,xb,yf) = f(4,x,y) - (f(4,x,y)-feq(4,x,y))/tau + S_alpha
-
-            ! Direction 5 (W)
-            eadotea = ex(5)*ex(5) + ey(5)*ey(5)
-            eadotU  = ex(5)*u(x,y) + ey(5)*v(x,y)
-            S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(5)-u(x,y))*force_x(5,x,y) + (ey(5)-v(x,y))*force_y(5,x,y) &
-                & + 3.0d0*eadotU*(ex(5)*force_x(5,x,y)+ey(5)*force_y(5,x,y))/eadotea )
-            ftemp(5,xb,y) = f(5,x,y) - (f(5,x,y)-feq(5,x,y))/tau + S_alpha
-
-            ! Direction 6 (SW)
-            eadotea = ex(6)*ex(6) + ey(6)*ey(6)
-            eadotU  = ex(6)*u(x,y) + ey(6)*v(x,y)
-            S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(6)-u(x,y))*force_x(6,x,y) + (ey(6)-v(x,y))*force_y(6,x,y) &
-                & + 3.0d0*eadotU*(ex(6)*force_x(6,x,y)+ey(6)*force_y(6,x,y))/eadotea )
-            ftemp(6,xb,yb) = f(6,x,y) - (f(6,x,y)-feq(6,x,y))/tau + S_alpha
-
-            ! Direction 7 (S)
-            eadotea = ex(7)*ex(7) + ey(7)*ey(7)
-            eadotU  = ex(7)*u(x,y) + ey(7)*v(x,y)
-            S_alpha = gzs_pre * one_3rd_e2 * dt * ( &
-                & (ex(7)-u(x,y))*force_x(7,x,y) + (ey(7)-v(x,y))*force_y(7,x,y) &
-                & + 3.0d0*eadotU*(ex(7)*force_x(7,x,y)+ey(7)*force_y(7,x,y))/eadotea )
-            ftemp(7,x,yb) = f(7,x,y) - (f(7,x,y)-feq(7,x,y))/tau + S_alpha
-
-            ! Direction 8 (SE)
-            eadotea = ex(8)*ex(8) + ey(8)*ey(8)
-            eadotU  = ex(8)*u(x,y) + ey(8)*v(x,y)
-            S_alpha = gzs_pre * one_12th_e2 * dt * ( &
-                & (ex(8)-u(x,y))*force_x(8,x,y) + (ey(8)-v(x,y))*force_y(8,x,y) &
-                & + 3.0d0*eadotU*(ex(8)*force_x(8,x,y)+ey(8)*force_y(8,x,y))/eadotea )
-            ftemp(8,xf,yb) = f(8,x,y) - (f(8,x,y)-feq(8,x,y))/tau + S_alpha
-
-            ! Direction 9 (rest): unchanged
-            ftemp(9,x,y) = f(9,x,y) - (f(9,x,y)-feq(9,x,y))/tau
-
+            do a = 1, 9
+                dx_a = nint(ex(a)/e)
+                dy_a = nint(ey(a)/e)
+                xn = x + dx_a; if (xn > Lx) xn = xn - Lx; if (xn < 1) xn = xn + Lx
+                yn = y + dy_a; if (yn > Ly) yn = yn - Ly; if (yn < 1) yn = yn + Ly
+                ftemp(a,xn,yn) = f(a,x,y) - (f(a,x,y) - feq(a,x,y))/tau + S(a)
+            end do
         end do
     end do
-    return
 end subroutine collide_stream
 
 subroutine solution
     use ieee_arithmetic, only: ieee_is_finite
 
-    ! shift history: t-1 becomes t-2, current becomes t-1
     hLast2 = hLast; uLast2 = uLast; vLast2 = vLast
     hLast  = h    ; uLast  = u    ; vLast  = v
 
-    ! compute physical variables h, u and v
-
-    ! Set the distribution function f
     f = ftemp
 
-    ! compute the velocity and depth
-    h = 0.0d0
-    u = 0.0d0
-    v = 0.0d0
+    ! depth and raw momentum (u, v temporarily hold h*u, h*v)
+    h = 0.0d0; u = 0.0d0; v = 0.0d0
     do a = 1, 9
-        h(:,:) = h(:,:) + f(a,:,:)
-        u(:,:) = u(:,:) + ex(a)*f(a,:,:)
-        v(:,:) = v(:,:) +  ey(a)*f(a,:,:)
+        h = h + f(a,:,:)
+        u = u + ex(a)*f(a,:,:)
+        v = v + ey(a)*f(a,:,:)
     end do
 
-
-    ! Check water depth before dividing to obtain velocity
     if (.not. all(ieee_is_finite(h))) then
         print*, "ERROR: Non-finite water depth."
         stopSim = .true.
         return
     end if
-
     if (minval(h) <= 0.0d0) then
         print*, "ERROR: Non-positive water depth."
         print*, "Minimum depth =", minval(h)
@@ -363,15 +277,12 @@ subroutine solution
         return
     end if
 
-    ! GZS half-force velocity correction
-    do x = 1, Lx
-        do y = 1, Ly
-            u(x,y) = (u(x,y) + 0.5d0*dt*0.5d0*(force_x(1,x,y) + force_x(5,x,y)))/h(x,y)
-            v(x,y) = (v(x,y) + 0.5d0*dt*0.5d0*(force_y(3,x,y) + force_y(7,x,y)))/h(x,y)
-        end do
-    end do
-
-    return
+    ! force at the new depth, then BG half-step velocity (Li et al. eq. 16)
+    call update_body_force
+    u = (u + 0.5d0*dt*Fx_node)/h
+    v = (v + 0.5d0*dt*Fy_node)/h
+    ! update body force terms depending on velocity (friction, Coriolis, etc.)
+    call update_body_force
 
 end subroutine solution
 
@@ -843,7 +754,6 @@ logical function check_convergence(phiCheck, phiLast, phiLast2, epsilonCheck)
     R = sqrt(sum((0.5d0*(phiCheck + phiLast) - 0.5d0*(phiLast + phiLast2))**2))
 
     if (R < epsilonCheck) then
-        print*, "Solution converges."
         check_convergence = .true.
     else
         check_convergence = .false.
@@ -945,7 +855,6 @@ subroutine open_stability_logs
     src_loc      = 0
 end subroutine open_stability_logs
 
-
 subroutine close_stability_logs
     if (.not. logs_open) return
     write(stabilityUnit,'(/,A)') '=============================================='
@@ -956,7 +865,6 @@ subroutine close_stability_logs
     close(historyUnit)
     logs_open = .false.
 end subroutine close_stability_logs
-
 
 subroutine audit_fields(stage, hh, uu, vv, failed)
     ! Checks h > 0, finiteness, u^2/e^2 < 1, gh/e^2 < 1, Fr < 1 on any (h,u,v) field.
@@ -1042,7 +950,6 @@ contains
 
 end subroutine audit_fields
 
-
 subroutine validate_postcollision(failed)
     ! Reconstructs the candidate (h,u,v) from ftemp exactly as `solution` would,
     ! and audits it BEFORE it is accepted. On failure, dumps the mid-row profile.
@@ -1065,8 +972,8 @@ subroutine validate_postcollision(failed)
     do jj = 1, Ly
         do ii = 1, Lx
             if (ieee_is_finite(hC(ii,jj)) .and. hC(ii,jj) > 0.0d0) then
-                uC(ii,jj) = (uC(ii,jj) + 0.5d0*dt*0.5d0*(force_x(1,ii,jj) + force_x(5,ii,jj)))/hC(ii,jj)
-                vC(ii,jj) = (vC(ii,jj) + 0.5d0*dt*0.5d0*(force_y(3,ii,jj) + force_y(7,ii,jj)))/hC(ii,jj)
+                uC(ii,jj) = (uC(ii,jj) + 0.5d0*dt*Fx_node(ii,jj))/hC(ii,jj)
+                vC(ii,jj) = (vC(ii,jj) + 0.5d0*dt*Fy_node(ii,jj))/hC(ii,jj)
             end if
         end do
     end do
@@ -1076,7 +983,6 @@ subroutine validate_postcollision(failed)
     if (failed) call dump_row_profile(hC, uC)
 
 end subroutine validate_postcollision
-
 
 subroutine dump_row_profile(hC, uC)
     ! Row Ly/2: last accepted state (h,u,f,feq), forces used this step, and the
@@ -1088,46 +994,38 @@ subroutine dump_row_profile(hC, uC)
     jm = max(1, Ly/2)
     write(stabilityUnit,'(/,A,I0,A)') 'ROW PROFILE (j = ', jm, ')'
     write(stabilityUnit,'(A4,12A14)') 'i', 'x', 'h_last', 'u_last', 'Fr_last', &
-        & 'h-hAnal', 'Fx(1)', 'Fx(5)', 'sum_a S_a', 'min f', 'min feq', 'h_cand', 'u_cand'
+        & 'h-hAnal', 'Fx_node', 'P_E/e', 'sum_a S_a', 'min f', 'min feq', 'h_cand', 'u_cand'
     do ii = 1, Lx
         s = 0.0d0
         do ia = 1, 9
-            s = s + gzs_source(ia, ii, jm)
+            s = s + bg_source(ia, ii, jm)
         end do
         write(stabilityUnit,'(I4,12ES14.5)') ii, (DBLE(ii)-0.5d0)*dx, &
             & h(ii,jm), u(ii,jm), abs(u(ii,jm))/sqrt(gacl*h(ii,jm)), &
-            & h(ii,jm) - hAnal(ii,jm), force_x(1,ii,jm), force_x(5,ii,jm), s, &
+            & h(ii,jm) - hAnal(ii,jm), Fx_node(ii,jm), force_proj(1,ii,jm)/e, s, &
             & minval(f(:,ii,jm)), minval(feq(:,ii,jm)), hC(ii,jm), uC(ii,jm)
     end do
     flush(stabilityUnit)
 end subroutine dump_row_profile
 
-
-double precision function gzs_source(ia, ii, jj)
-    ! Replicates S_alpha from collide_stream for direction ia at node (ii,jj).
-    ! Direction 9 receives no source in collide_stream, so it returns 0 here.
+double precision function bg_source(ia, ii, jj)
+    ! dt * S_a for direction ia at node (ii,jj), BEFORE the rest-population
+    ! correction.  sum over ia = 1..9 is therefore the mass that
+    ! zero_mass_source removes (~ (1-1/2tau)*dt^2/2 * div F).
     integer, intent(in) :: ia, ii, jj
-    double precision :: w, ea2, eaU
+    double precision :: wfac
 
     if (ia == 9) then
-        gzs_source = 0.0d0
+        bg_source = 0.0d0
         return
     end if
-
     if (mod(ia,2) /= 0) then
-        w = one_3rd_e2
+        wfac = one_3rd_e2
     else
-        w = one_12th_e2
+        wfac = one_12th_e2
     end if
-
-    ea2 = ex(ia)*ex(ia) + ey(ia)*ey(ia)
-    eaU = ex(ia)*u(ii,jj) + ey(ia)*v(ii,jj)
-
-    gzs_source = (1.0d0 - 1.0d0/(2.0d0*tau)) * w * dt * ( &
-        & (ex(ia)-u(ii,jj))*force_x(ia,ii,jj) + (ey(ia)-v(ii,jj))*force_y(ia,ii,jj) &
-        & + 3.0d0*eaU*(ex(ia)*force_x(ia,ii,jj) + ey(ia)*force_y(ia,ii,jj))/ea2 )
-end function gzs_source
-
+    bg_source = (1.0d0 - 1.0d0/(2.0d0*tau))*wfac*force_proj(ia,ii,jj)*dt
+end function bg_source
 
 subroutine measure_source_imbalance
     ! Call right after update_body_force (same u, v, force as collide_stream uses).
@@ -1141,7 +1039,7 @@ subroutine measure_source_imbalance
         do ii = 1, Lx
             s = 0.0d0
             do ia = 1, 9
-                s = s + gzs_source(ia, ii, jj)
+                s = s + bg_source(ia, ii, jj)
             end do
             if (abs(s) > src_mass_max) then
                 src_mass_max = abs(s)
@@ -1150,7 +1048,6 @@ subroutine measure_source_imbalance
         end do
     end do
 end subroutine measure_source_imbalance
-
 
 subroutine log_history
     ! One CSV row per call. Call after compute_feq so f, feq, h, u, v are consistent.
