@@ -1,21 +1,35 @@
-2026-10-04
+2026-12-08
+
+found the causes of the instability and now have a 2nd order code again:
+- double correction of the continuity equation: solved by subtracting sum(S_alpha) from S_0
+- incorrect use of body force vector in GZS scheme: used BG scheme instead (no need for body force vector)
+
 ---
-Found error at the outlet boundary: I assigned a uniform value of h for all nodes at the boundary (4.5 m). However, the boundary condition is actually h + zb = 5 m. 
-Since zb = f(x,y), it is not unifrom along the right boundary. Therefore, h is not uniform along the boundary either. 
-Correction: modify the inlet-outlet boundary conditions for h to refer to h + zb. 
 
 Modifications since last version:
-- fixed the Einstein summation equations
-- corrected number of nodes to have correct number of nodes for full bounceback instead of modified bounceback
-- corrected bed geometry generation to use correct cartesian positions
-- modified the inlet-outlet boundary conditions for h to refer to h + zb
-- ran stationary case which now shows no irregularities or instabilities
+
+- changed body force to use BG instead of GZS
+
+- added checks to stop code whenever instability encoutered (4 stability criteria or h <= 0)
+
+- distinguished between nodal and projected force (nodal is used for half step correction)
+
+- update body force immediately after new solution computed
+
+- updated order of convergence analysis script to read values from parameters.cfg and not need them hardcoded
 
 ---
 
-
 Potential next step(s):
-- run convergence analysis on seamount case Li et al. (2019)
-	- modify bed geometry (remove the dx/2 offset when analysing geometry and assigning initial values)
-	- run one case for each force scheme and compare to analytical solution
-	- write script automating convergence analysis and run it
+
+- remove most of debugging lines of code and clean up excess variables
+
+- make code 2D
+
+- use index notation for neighbours
+
+- make modified fullway bounceback
+
+- generalise boundary conditions (not only periodic)
+
+- review turbulence in the context of shallow water equations
