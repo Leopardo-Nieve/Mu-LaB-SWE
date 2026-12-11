@@ -784,31 +784,18 @@ subroutine MMS_analytic_solution
         do j = 1, Ly
             position_y = DBLE(j - 0.5d0) * dy
 
-            ! phi_1(:,i,j) = phi_k(:) &
-            ! & + phi_x(:)  * DSIN(a_phix(:)  * pi * position_x / domainX) &
-            ! & + phi_y(:)  * DSIN(a_phiy(:)  * pi * position_y / domainY) &
-            ! & + phi_xy(:) * DSIN(a_phixy(:) * pi * position_x * position_y / (domainX * domainY))
-
-            ! BC_coeff(1) = (position_x - 0.0d0)*(position_x - 0.0d0) * (domainX - position_x) ! depth
-            ! ! BC_coeff(2) = (position_y - 0.0d0) * (domainY - position_y) ! u-velocity
-            ! BC_coeff(2) = 1 ! u-velocity
-            ! BC_coeff(3) = 1 ! v-velocity
-
-            ! phi(:,i,j) = phi_0(:) + phi_1(:,i,j) * BC_coeff(:)
-
-            ! if (phi(1,i,j) >= 0) then
-            !     hAnal(i,j) = phi(1,i,j)
-            ! else
-            !     print *, "Error: Analytic solution has negative depth in i =", i, " j =", j
-            !     return
-            ! end if
-            ! uAnal(i,j) = phi(2,i,j)
-            ! vAnal(i,j) = phi(3,i,j)
-
             ! directly from Sympy code
-            hAnal(i,j) = (2.0d0/3.0d0)*dsin(2.0d0*pi*position_x/domainX)+ 2.0d0
-            uAnal(i,j) = 2.0d0/((2.0d0/3.0d0)*dsin(2.0d0*pi*position_x/domainX) + 2.0d0)
-            vAnal(i,j) = 0.0d0
+            hAnal(i,j) = (2.0d0/3.0d0)*dsin(2.0d0*pi*position_x/domainX)* &
+              dsin(2.0d0*pi*position_y/domainX) + 2.0d0
+            uAnal(i,j) = (1.0d0/5.0d0)*pi*dsin(2.0d0*pi*position_x/ &
+              domainX)*dcos(2.0d0*pi*position_y/domainX)/(domainX*(( &
+              2.0d0/3.0d0)*dsin(2.0d0*pi*position_x/domainX)*dsin( &
+              2.0d0*pi*position_y/domainX) + 2.0d0))
+            vAnal(i,j) = -1.0d0/5.0d0*pi*dsin(2.0d0*pi*position_y/domainX &
+              )*dcos(2.0d0*pi*position_x/domainX)/(domainX*((2.0d0/ &
+              3.0d0)*dsin(2.0d0*pi*position_x/domainX)*dsin( &
+              2.0d0*pi*position_y/domainX) + 2.0d0))
+
 
             if (hAnal(i,j) < 0) then
                 print *, "Error: Analytic solution has negative depth in i =", i, " j =", j

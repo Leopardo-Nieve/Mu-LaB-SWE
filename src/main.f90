@@ -47,6 +47,8 @@ program main
     double precision :: amp_initial, amp_current, amp_ratio
     double precision :: mean_u_initial, mean_u_current
     double precision :: h_max_s3, h_min_s3
+    double precision :: tmp0,tmp1,tmp2,tmp3,tmp4,tmp5,tmp6,tmp7,tmp8,tmp9,tmp10,tmp11,tmp12,tmp13,&
+        &tmp14,tmp15,tmp16,tmp17,tmp18
     integer          :: i_crest_prev, i_crest_curr
     double precision :: x_crest_prev, x_crest_curr
     double precision :: time_prev_s3
@@ -194,7 +196,11 @@ program main
     ! debug commented to identify source of instability
     do x = 1, 2*Lx+1
         position_x = dx*(DBLE(x-1)*0.5d0)
-        zb(x,:)    = alpha_bath*0.3d0*dsin(4.0d0*pi*position_x/domainX)
+        do y = 1, 2*Ly+1
+            position_y = dy * (DBLE(y-1)*0.5d0)
+            zb(x,y) = alpha_bath*(1.0d0/10.0d0)*dsin(4.0d0*pi*position_x/domainX)* &
+                dsin(4.0d0*pi*position_y/domainX)
+        end do
     end do
 
     print*, "max bathymetry:", maxval(zb), "m"
@@ -325,17 +331,7 @@ program main
 
 
 
-    do x = 1, 2*Lx+1
-        position_x = dx*(DBLE(x-1)*0.5d0)
-        do y = 1,2*Ly+1
-            position_y = dx*(DBLE(y-1)*0.5d0)
-            force_x_MMS(x,y) = (4.0d0/45.0d0)*pi*(gacl*(dsin(2.0d0*pi*position_x/domainX) &
-                & + 3.0d0)**3.0d0*(10.0d0*dcos(2.0d0*pi*position_x/domainX) + 9.0d0*dcos( &
-                & 4.0d0*pi*position_x/domainX)) - 135.0d0*dcos(2.0d0*pi*position_x/domainX) &
-                & )/(domainX*(dsin(2.0d0*pi*position_x/domainX) + 3.0d0)**2.0d0)
-            force_y_MMS(x,y) = 0.0d0
-        end do
-    end do
+
 
 
 !    do x = 1, Lx
@@ -399,36 +395,66 @@ program main
 
     elseif (parameter_mode == 2) then
 
-    ! MODE 2 WITH DIFFUSIVE SCALING:
-    ! S is prescribed on the base grid.
-    ! The effective S increases with refinement ratio.
-    ! Derive e, dt and physical viscosity.
+        ! MODE 2 WITH DIFFUSIVE SCALING:
+        ! S is prescribed on the base grid.
+        ! The effective S increases with refinement ratio.
+        ! Derive e, dt and physical viscosity.
 
-    if (S <= 1.0d0) then
-        print*, "ERROR: Base-grid S must be greater than 1."
-        stop
+        if (S <= 1.0d0) then
+            print*, "ERROR: Base-grid S must be greater than 1."
+            stop
+        end if
+
+        if (h_scale <= 0.0d0) then
+            print*, "ERROR: h_scale must be positive."
+            stop
+        end if
+
+        ! Scale lattice velocity linearly with refinement.
+        e = (S*r)*dsqrt(gacl*h_scale)
+
+        ! Diffusive scaling: dt is proportional to dx^2.
+        dt = dx/e
+
+        ! Physical viscosity implied by the LBM parameters.
+        nu = dx**2*(2.0d0*tau-1.0d0)/(6.0d0*dt)
+
+        else
+
+            print*, "ERROR: Invalid parameter_mode."
+            stop
+
     end if
 
-    if (h_scale <= 0.0d0) then
-        print*, "ERROR: h_scale must be positive."
-        stop
-    end if
-
-    ! Scale lattice velocity linearly with refinement.
-    e = (S*r)*dsqrt(gacl*h_scale)
-
-    ! Diffusive scaling: dt is proportional to dx^2.
-    dt = dx/e
-
-    ! Physical viscosity implied by the LBM parameters.
-    nu = dx**2*(2.0d0*tau-1.0d0)/(6.0d0*dt)
-
-    else
-
-        print*, "ERROR: Invalid parameter_mode."
-        stop
-
-    end if
+        do x = 1, 2*Lx+1
+        position_x = dx*(DBLE(x-1)*0.5d0)
+        do y = 1,2*Ly+1
+            position_y = dx*(DBLE(y-1)*0.5d0)
+            tmp0 = pi/domainX
+            tmp1 = 4*tmp0
+            tmp2 = position_x*tmp1
+            tmp3 = dsin(tmp2)
+            tmp4 = pi**2
+            tmp5 = (27.0d0/2.0d0)*tmp4
+            tmp6 = 2*tmp0
+            tmp7 = position_x*tmp6
+            tmp8 = dsin(tmp7)
+            tmp9 = position_y*tmp6
+            tmp10 = tmp8*dcos(tmp9)
+            tmp11 = dsin(tmp9)
+            tmp12 = tmp11*tmp8 + 3
+            tmp13 = 360*nu*tmp12*tmp4
+            tmp14 = tmp11*dcos(tmp7)
+            tmp15 = position_y*tmp1
+            tmp16 = dsin(tmp15)
+            tmp17 = 20*domainX**2*gacl*tmp12**2
+            tmp18 = (1.0d0/225.0d0)*pi/(domainX**3*tmp12)
+            force_x_MMS(x,y) = tmp18*(tmp10*tmp13 + tmp17*(10*tmp14 + 3*tmp16*dcos( &
+                tmp2)) + tmp3*tmp5)
+            force_y_MMS(x,y) = tmp18*(-tmp13*tmp14 + tmp16*tmp5 + tmp17*(10*tmp10 &
+                + 3*tmp3*dcos(tmp15)))
+        end do
+    end do
 
     ! ==========================================================
     ! STABILITY DIAGNOSTICS

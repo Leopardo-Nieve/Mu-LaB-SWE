@@ -1,30 +1,24 @@
-2026-12-08
+2026-12-11
 
-found the causes of the instability and now have a 2nd order code again:
-- double correction of the continuity equation: solved by subtracting sum(S_alpha) from S_0
-- incorrect use of body force vector in GZS scheme: used BG scheme instead (no need for body force vector)
+tested the 2D MMS case
+fixed a few errors that made the code converge to the wrong steady state
+now it converges at 2nd order of accuracy, verifying it
 
 ---
 
 Modifications since last version:
 
-- changed body force to use BG instead of GZS
+- modified the analytical solution to match the 2D MMS
 
-- added checks to stop code whenever instability encoutered (4 stability criteria or h <= 0)
+- made zb vary with y (making its profile 2D)
 
-- distinguished between nodal and projected force (nodal is used for half step correction)
-
-- update body force immediately after new solution computed
-
-- updated order of convergence analysis script to read values from parameters.cfg and not need them hardcoded
+- changed the MMS_source terms to match the new MMS
 
 ---
 
 Potential next step(s):
 
 - remove most of debugging lines of code and clean up excess variables
-
-- make code 2D
 
 - use index notation for neighbours
 
